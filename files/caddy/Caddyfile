@@ -3,7 +3,7 @@
     acme_ca https://acme-v02.api.letsencrypt.org/directory
 }
 
-apigw-dev.yeulaptrinh.edu.vn {
+api.example.com {
     tls {
         issuer acme
     }
