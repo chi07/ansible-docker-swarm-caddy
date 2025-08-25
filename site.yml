@@ -1,0 +1,211 @@
+---
+- name: Install Docker, init Swarm, and deploy Caddy on Rocky 9 (ZeroSSL + TLS-ALPN-01)
+  hosts: managers
+  become: true
+  vars:
+    docker_packages:
+      - yum-utils
+      - device-mapper-persistent-data
+      - lvm2
+      - dnf-plugins-core
+      - chrony
+    docker_ce_packages:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+    caddy_stack_dir: /opt/caddy
+    caddy_compose_file: /opt/caddy/stack.yml
+    caddy_caddyfile: /opt/caddy/Caddyfile
+    advertise_addr: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"
+
+  pre_tasks:
+    - name: Update all packages (dnf update -y)
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_cache: true
+      tags: always
+
+    - name: Check if reboot is required (kernel updated)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        current="$(uname -r)"
+        latest="$(rpm -q --last kernel | awk 'NR==1{print $1}' | sed 's/^kernel-//')"
+        if [ -z "${latest}" ] || [ "${current}" = "${latest}" ]; then
+          echo "no"
+        else
+          echo "yes"
+        fi
+      args: { executable: /bin/bash }
+      register: reboot_required
+      changed_when: false
+      tags: always
+
+    - name: Reboot if required
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+        msg: "Rebooting after kernel update"
+      when: reboot_required.stdout == "yes"
+      tags: always
+
+    - name: Re-gather facts after potential reboot
+      ansible.builtin.setup:
+      tags: always
+
+    - name: Ensure firewalld installed and running
+      ansible.builtin.dnf:
+        name: firewalld
+        state: present
+      tags: firewall
+
+    - name: Enable & start firewalld
+      ansible.builtin.service:
+        name: firewalld
+        state: started
+        enabled: true
+      tags: firewall
+
+    - name: Open firewall ports for HTTP/HTTPS and Swarm
+      ansible.posix.firewalld:
+        port: "{{ item }}"
+        permanent: true
+        state: enabled
+        immediate: true
+      loop:
+        - 80/tcp
+        - 443/tcp
+        - 2377/tcp
+        - 7946/tcp
+        - 7946/udp
+        - 4789/udp
+      tags: firewall
+
+    - name: Enable and start chrony (NTP)
+      ansible.builtin.service:
+        name: chronyd
+        state: started
+        enabled: true
+      tags: ntp
+
+    - name: Check DNS A record of caddy_domain
+      ansible.builtin.shell: |
+        set -euo pipefail
+        getent ahostsv4 "{{ caddy_domain }}" | awk '{print $1}' | head -n1
+      args: { executable: /bin/bash }
+      register: dns_ip
+      changed_when: false
+
+    - name: Warn if DNS does not point to this host
+      ansible.builtin.debug:
+        msg: "WARNING: {{ caddy_domain }} resolves to {{ dns_ip.stdout }}, but this host is {{ advertise_addr }}. Update DNS A record to avoid ACME issues."
+      when: dns_ip.stdout is defined and dns_ip.stdout != advertise_addr
+
+  tasks:
+    - name: Install base dependencies
+      ansible.builtin.dnf:
+        name: "{{ docker_packages }}"
+        state: present
+      tags: docker
+
+    - name: Add Docker CE repo
+      ansible.builtin.command:
+        cmd: dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+        creates: /etc/yum.repos.d/docker-ce.repo
+      tags: docker
+
+    - name: Install Docker CE
+      ansible.builtin.dnf:
+        name: "{{ docker_ce_packages }}"
+        state: present
+      tags: docker
+
+    - name: Enable and start Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+      tags: docker
+
+    - name: Create Caddy stack directory
+      ansible.builtin.file:
+        path: "{{ caddy_stack_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      tags: caddy
+
+    - name: Render Caddyfile from template (ZeroSSL + TLS-ALPN-01)
+      ansible.builtin.template:
+        src: files/caddy/Caddyfile.j2
+        dest: "{{ caddy_caddyfile }}"
+        owner: root
+        group: root
+        mode: '0644'
+      tags: caddy
+
+    - name: Upload docker stack compose
+      ansible.builtin.copy:
+        src: files/caddy/stack.yml
+        dest: "{{ caddy_compose_file }}"
+        owner: root
+        group: root
+        mode: '0644'
+      tags: caddy
+
+    - name: Check if Swarm is already active
+      ansible.builtin.shell: |
+        set -o pipefail
+        docker info --format '{{"{{.Swarm.LocalNodeState}}"}}'
+      args: { executable: /bin/bash }
+      register: swarm_state
+      changed_when: false
+      tags: swarm
+
+    - name: Init Docker Swarm (manager)
+      ansible.builtin.command:
+        cmd: "docker swarm init --advertise-addr {{ advertise_addr }}"
+      when: swarm_state.stdout != "active"
+      tags: swarm
+
+    # --- Cleanup local/self-signed caches to force real ACME issuance ---
+    - name: Remove cached local PKI/certs (if exist) to force ACME
+      ansible.builtin.shell: |
+        set -euo pipefail
+        # volume name typically "caddy_caddy_data" for stack "caddy" and volume "caddy_data"
+        vol="$(docker volume ls --format '{{"{{.Name}}"}}' | grep -E '^caddy(_|-)caddy(_|-)data$|^caddy_caddy_data$|^caddy-data$|^caddy_data$' || true)"
+        if [ -z "$vol" ]; then
+          vol="caddy_caddy_data"
+        fi
+        mp="$(docker volume inspect -f '{{"{{ .Mountpoint }}"}}' "$vol" 2>/dev/null || true)"
+        if [ -n "$mp" ] && [ -d "$mp" ]; then
+          rm -rf "$mp/caddy/pki" "$mp/certificates/local" || true
+        fi
+      args: { executable: /bin/bash }
+      tags: caddy
+
+    - name: Deploy/Update Caddy stack
+      ansible.builtin.command:
+        cmd: "docker stack deploy -c {{ caddy_compose_file }} caddy"
+      environment:
+        DOCKER_BUILDKIT: "1"
+      tags: caddy
+
+    - name: Force reload Caddy service to pick new config/certs
+      ansible.builtin.command:
+        cmd: "docker service update --force caddy_caddy"
+      ignore_errors: true
+      tags: caddy
+
+  post_tasks:
+    - name: Show services
+      ansible.builtin.command: docker service ls
+      register: svc
+      changed_when: false
+      tags: always
+
+    - name: Print services
+      ansible.builtin.debug:
+        var: svc.stdout_lines
+      tags: always

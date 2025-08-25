@@ -1,0 +1,27 @@
+{
+    email chipv.bak@gmail.com
+    acme_ca https://acme.zerossl.com/v2/DV90
+}
+
+apigw-dev.yeulaptrinh.edu.vn {
+    tls {
+        issuer acme
+        # (no disable_http_challenge here – let HTTP-01 run)
+    }
+
+    @root path / /index.html
+    handle @root {
+        respond "Hello from Caddy on Docker Swarm! Host: {host}  URI: {uri}" 200
+    }
+
+    handle_path /whoami* {
+        reverse_proxy whoami:8080
+    }
+
+    log {
+        output stdout
+        format console
+    }
+
+    encode zstd gzip
+}
