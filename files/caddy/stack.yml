@@ -11,24 +11,21 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     deploy:
-      mode: replicated
-      replicas: 1
-      restart_policy:
-        condition: on-failure
       placement:
         constraints:
           - node.role == manager
+    networks:
+      - web
 
   whoami:
-    image: traefik/whoami:v1.10
+    image: traefik/whoami:latest
     networks:
-      - default
-    deploy:
-      mode: replicated
-      replicas: 1
-      restart_policy:
-        condition: on-failure
+      - web
 
 volumes:
   caddy_data:
   caddy_config:
+
+networks:
+  web:
+    driver: overlay
