@@ -33,6 +33,9 @@ firewalld_ports_allow: []            # ví dụ: ["8443/tcp"]
 firewalld_rich_rules: []             # có thể thêm allowlist IP tại đây
 
 # ====== Cockpit ======
-cockpit_state: started
-cockpit_enabled: true
-cockpit_bind_localhost_only: true    # bind 127.0.0.1:9090 (khuyên dùng)
+cockpit_bind_localhost_only: true    # true = bind 127.0.0.1:9090, false = để mặc định (firewall vẫn chặn 9090)
+cockpit_packages:
+  - cockpit
+  - cockpit-storaged
+  - cockpit-networkmanager
+cockpit_extra_packages: []           # ví dụ: [cockpit-packages, cockpit-selinux] nếu repo có

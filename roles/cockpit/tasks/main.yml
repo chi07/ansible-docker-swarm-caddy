@@ -1,23 +1,18 @@
 ---
-# Bảo đảm EPEL (nếu bạn đã enable ở role common thì task này có thể bỏ)
+# 0) (an toàn) đảm bảo EPEL có sẵn – nếu role common đã làm thì vẫn idempotent
 - name: Ensure EPEL repo
   ansible.builtin.dnf:
     name: epel-release
     state: present
 
-# Cài Cockpit core + các module phổ biến
+# 1) Cài Cockpit core
 - name: Install Cockpit core packages
   ansible.builtin.dnf:
-    name:
-      - cockpit
-      - cockpit-storaged
-      - cockpit-networkmanager
-      # - cockpit-packages   # nếu muốn quản lý updates từ UI
-      # - cockpit-selinux    # nếu hiện có trên repo của bạn
+    name: "{{ cockpit_packages + cockpit_extra_packages }}"
     state: present
     update_cache: true
 
-# Kiểm tra gói cockpit-pcp có tồn tại không
+# 2) PCP: nếu cockpit-pcp không có, cài PCP stack (pcp/zeroconf)
 - name: Check if cockpit-pcp is available
   ansible.builtin.command:
     argv: [dnf, -qy, info, cockpit-pcp]
@@ -25,15 +20,13 @@
   changed_when: false
   failed_when: false
 
-# Nếu có sẵn gói cockpit-pcp thì cài luôn (ít hệ thống 9.x có)
 - name: Install cockpit-pcp when available
   ansible.builtin.dnf:
     name: cockpit-pcp
     state: present
   when: cockpit_pcp_info.rc == 0
 
-# Nếu KHÔNG có cockpit-pcp -> cài PCP stack trực tiếp
-- name: Install PCP stack (pcp, pcp-zeroconf) when cockpit-pcp missing
+- name: Install PCP stack when cockpit-pcp missing
   ansible.builtin.dnf:
     name:
       - pcp
@@ -41,53 +34,79 @@
     state: present
   when: cockpit_pcp_info.rc != 0
 
-# Enable PCP services (để Cockpit thấy metrics)
-- name: Enable and start pmcd
+- name: Enable and start PCP services (pmcd, pmlogger) when cockpit-pcp missing
   ansible.builtin.service:
-    name: pmcd
+    name: "{{ item }}"
     state: started
     enabled: true
+  loop:
+    - pmcd
+    - pmlogger
   when: cockpit_pcp_info.rc != 0
 
-- name: Enable and start pmlogger
-  ansible.builtin.service:
-    name: pmlogger
-    state: started
-    enabled: true
-  when: cockpit_pcp_info.rc != 0
-
-# Bật cockpit.socket
-- name: Enable cockpit socket
-  ansible.builtin.systemd:
-    name: cockpit.socket
-    enabled: true
-    state: started
-
-# Bind Cockpit vào localhost (drop-in)
+# 3) Tuỳ chọn: bind Cockpit chỉ localhost (127.0.0.1:9090)
 - name: Create systemd drop-in dir for cockpit.socket
   ansible.builtin.file:
     path: /etc/systemd/system/cockpit.socket.d
     state: directory
     mode: '0755'
+  when: cockpit_bind_localhost_only | bool
 
-- name: Bind Cockpit to 127.0.0.1:9090
+- name: Write drop-in to reset and bind 127.0.0.1:9090
   ansible.builtin.copy:
     dest: /etc/systemd/system/cockpit.socket.d/override.conf
     mode: '0644'
     content: |
       [Socket]
+      ListenStream=
       ListenStream=127.0.0.1:9090
+  when: cockpit_bind_localhost_only | bool
   notify: Restart cockpit socket
 
-- name: Reload systemd
+# Nếu KHÔNG bind localhost only: gỡ override (nếu tồn tại) để về mặc định
+- name: Remove cockpit.socket override when not binding localhost only
+  ansible.builtin.file:
+    path: /etc/systemd/system/cockpit.socket.d/override.conf
+    state: absent
+  when: not cockpit_bind_localhost_only | bool
+  notify: Restart cockpit socket
+
+# 4) Reload systemd (nếu có thay đổi drop-in sẽ kích hoạt handler)
+- name: Daemon reload (explicit after potential drop-in changes)
+  ansible.builtin.command: systemctl daemon-reload
+  changed_when: true
+
+# 5) Start + enable cockpit.socket (socket activation)
+- name: Enable and start cockpit.socket
   ansible.builtin.systemd:
+    name: cockpit.socket
+    enabled: true
+    state: started
     daemon_reload: true
 
-# Không mở 9090 ra ngoài (Cockpit qua Caddy reverse proxy)
-- name: Ensure 9090/tcp is not allowed on firewall
+# 6) Đảm bảo firewall KHÔNG mở 9090 ra ngoài
+- name: Ensure 9090/tcp is NOT allowed on firewall
   ansible.posix.firewalld:
     port: 9090/tcp
     state: disabled
     permanent: true
     immediate: true
   failed_when: false
+
+# 7) (Tuỳ chọn) xác minh cổng 9090
+- name: Verify cockpit socket is listening
+  ansible.builtin.command:
+    argv: [ss, -tlnH, 'sport = :9090']
+  register: ss9090
+  changed_when: false
+
+- name: Assert binding matches expectation
+  ansible.builtin.assert:
+    that:
+      - (cockpit_bind_localhost_only | bool) |
+        ternary(ss9090.stdout is search('127\\.0\\.0\\.1:9090'),
+                ss9090.stdout != '' )  # khi không bind localhost-only, chỉ cần thấy đang nghe (IPv4/IPv6)
+    fail_msg: >-
+      Cockpit socket is not listening as expected. Check:
+      - systemctl cat cockpit.socket
+      - journalctl -u cockpit.socket -xe --no-pager

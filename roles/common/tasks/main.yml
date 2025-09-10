@@ -26,3 +26,27 @@
       - policycoreutils-python-utils
       - firewalld
     state: present
+# Tối ưu dnf + ép IPv4
+- name: Harden dnf defaults (IPv4, fastestmirror, skips)
+  ansible.builtin.lineinfile:
+    path: /etc/dnf/dnf.conf
+    regexp: '^{{ item.key }}'
+    line: '{{ item.key }}={{ item.val }}'
+    create: yes
+    mode: '0644'
+  loop:
+    - { key: 'fastestmirror',        val: 'True' }
+    - { key: 'max_parallel_downloads', val: '10' }
+    - { key: 'ip_resolve',           val: '4' }          # ép IPv4
+    - { key: 'timeout',              val: '60' }         # tránh treo lâu
+    - { key: 'retries',              val: '3' }          # tự retry nhẹ
+    - { key: 'skip_if_unavailable',  val: 'True' }       # bỏ qua mirror chết
+
+- name: Clean all dnf caches
+  ansible.builtin.command: dnf clean all
+  changed_when: false
+
+- name: Rebuild dnf cache
+  ansible.builtin.command: dnf -y makecache
+  register: dnf_makecache
+  changed_when: "'Metadata cache created' in dnf_makecache.stdout"

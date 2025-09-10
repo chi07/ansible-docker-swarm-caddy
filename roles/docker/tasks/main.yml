@@ -50,16 +50,6 @@
     mode: '0644'
   notify: Restart docker
 
-# Gỡ tham số legacy --live-restore nếu tồn tại (RHEL family đôi khi có /etc/sysconfig/docker)
-- name: Ensure no legacy --live-restore in /etc/sysconfig/docker
-  ansible.builtin.replace:
-    path: /etc/sysconfig/docker
-    regexp: '--live-restore'
-    replace: ''
-  when: ansible_facts['os_family'] == 'RedHat'
-  ignore_errors: true
-  notify: Restart docker
-
 # Bật dịch vụ docker
 - name: Enable and start docker
   ansible.builtin.service:

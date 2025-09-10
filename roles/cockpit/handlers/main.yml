@@ -1,5 +1,46 @@
 ---
+# Lưu ý: dùng nhiều handler nhỏ với listen cho tương thích rộng rãi
+
 - name: Restart cockpit socket
-  ansible.builtin.service:
+  ansible.builtin.systemd:
     name: cockpit.socket
     state: restarted
+    daemon_reload: true
+
+- name: Stop cockpit service (clean)
+  ansible.builtin.service:
+    name: cockpit.service
+    state: stopped
+  listen: Restart cockpit socket
+  failed_when: false
+
+- name: Stop cockpit socket (clean)
+  ansible.builtin.service:
+    name: cockpit.socket
+    state: stopped
+  listen: Restart cockpit socket
+  failed_when: false
+
+- name: Start cockpit socket
+  ansible.builtin.service:
+    name: cockpit.socket
+    state: started
+    enabled: true
+  listen: Restart cockpit socket
+
+# (Tuỳ chọn) verify sau restart
+- name: Verify 9090 after restart
+  ansible.builtin.command:
+    argv: [ss, -tlnH, 'sport = :9090']
+  register: ss9090_after
+  changed_when: false
+  listen: Restart cockpit socket
+
+- name: Assert 9090 bind after restart
+  ansible.builtin.assert:
+    that:
+      - (cockpit_bind_localhost_only | bool) |
+        ternary(ss9090_after.stdout is search('127\\.0\\.0\\.1:9090'),
+                ss9090_after.stdout != '' )
+    fail_msg: "cockpit.socket not bound as expected after restart"
+  listen: Restart cockpit socket
