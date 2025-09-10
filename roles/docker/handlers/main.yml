@@ -1,0 +1,16 @@
+---
+- name: Daemon reload
+  ansible.builtin.command: systemctl daemon-reload
+
+- name: Restart docker
+  ansible.builtin.service:
+    name: docker
+    state: restarted
+
+# (tuỳ chọn) đợi socket luôn sau restart theo listen
+- name: Wait for docker socket
+  ansible.builtin.wait_for:
+    path: /var/run/docker.sock
+    state: present
+    timeout: 30
+  listen: Restart docker

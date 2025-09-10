@@ -1,0 +1,128 @@
+---
+# Docker CE repo + cài đặt gói
+- name: Add docker-ce repo
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/centos/docker-ce.repo
+    dest: /etc/yum.repos.d/docker-ce.repo
+    mode: '0644'
+
+- name: Install Docker Engine and Compose plugin
+  ansible.builtin.dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+# Tạo thư mục cấu hình
+- name: Ensure /etc/docker exists
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: '0755'
+
+- name: Show docker unit fragments (debug aid)
+  ansible.builtin.command:
+    argv: [systemctl, show, docker, --property=FragmentPath,DropInPaths]
+  register: docker_unit_paths
+  changed_when: false
+
+- name: Ensure drop-in dir exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: '0755'
+
+# Tính giá trị "effective" cho live-restore (ép false nếu bật Swarm)
+- name: Compute effective live-restore
+  ansible.builtin.set_fact:
+    docker_effective_live_restore: >-
+      {{ false if (docker_enable_swarm | bool) else (docker_daemon_config['live-restore'] | default(true)) }}
+
+# Triển khai daemon.json từ template (nhớ dùng biến docker_effective_live_restore trong .j2)
+- name: Deploy /etc/docker/daemon.json
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+  notify: Restart docker
+
+# Gỡ tham số legacy --live-restore nếu tồn tại (RHEL family đôi khi có /etc/sysconfig/docker)
+- name: Ensure no legacy --live-restore in /etc/sysconfig/docker
+  ansible.builtin.replace:
+    path: /etc/sysconfig/docker
+    regexp: '--live-restore'
+    replace: ''
+  when: ansible_facts['os_family'] == 'RedHat'
+  ignore_errors: true
+  notify: Restart docker
+
+# Bật dịch vụ docker
+- name: Enable and start docker
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+# IMPORTANT: reset ExecStart then set a clean one WITHOUT --live-restore
+# RHEL-family docker-ce default is: /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+- name: Install systemd override to remove any --live-restore flag
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/10-no-live-restore.conf
+    mode: '0644'
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+  notify:
+    - Daemon reload
+    - Restart docker
+
+# Đợi socket docker sẵn sàng (sau restart bởi handler)
+- name: Wait for docker socket
+  ansible.builtin.wait_for:
+    path: /var/run/docker.sock
+    state: present
+    timeout: 30
+
+- name: Get docker info (JSON)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - info
+      - --format
+      - '{{"{{json .}}"}}'
+  register: docker_info_json
+  changed_when: false
+
+- name: Parse docker info JSON
+  ansible.builtin.set_fact:
+    docker_info: "{{ docker_info_json.stdout | from_json }}"
+
+- name: Assert live-restore is false before swarm
+  ansible.builtin.assert:
+    that:
+      - not docker_info.LiveRestoreEnabled
+    fail_msg: "Docker vẫn LiveRestoreEnabled=true. Hãy kiểm tra unit/systemd hoặc /etc/sysconfig/docker."
+
+# Kiểm tra trạng thái swarm hiện tại
+- name: Check if node is already in a swarm
+  ansible.builtin.shell: |
+    set -o pipefail
+    docker info --format '{{"{{.Swarm.LocalNodeState}}"}}'
+  args:
+    executable: /bin/bash
+  register: swarm_state
+  changed_when: false
+  failed_when: false
+
+# Khởi tạo Swarm nếu chưa active
+- name: Init Docker Swarm (if not active)
+  ansible.builtin.command: >
+    docker swarm init --advertise-addr {{ docker_swarm_advertise_addr }}
+  when:
+    - docker_enable_swarm | bool
+    - swarm_state.stdout != "active"

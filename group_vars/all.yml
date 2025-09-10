@@ -1,0 +1,38 @@
+# ====== Security / SELinux ======
+selinux_state: enforcing
+
+# ====== Docker options ======
+docker_enable_swarm: true
+docker_swarm_advertise_addr: "{{ ansible_default_ipv4.address }}"
+docker_daemon_config:
+  log-driver: "json-file"
+  log-opts:
+    max-size: "10m"
+    max-file: "3"
+  exec-opts:
+    - "native.cgroupdriver=systemd"
+  storage-driver: "overlay2"
+  live-restore: true            # giá trị mặc định; sẽ bị ép false khi enable_swarm=true
+  userns-remap: "default"
+  no-new-privileges: true
+
+# ====== Caddy ======
+caddy_service_state: started
+caddy_service_enabled: true
+
+# ====== Certbot ======
+certbot_pkg_state: present
+
+# ====== Firewalld (mở tối thiểu) ======
+firewalld_state: started
+firewalld_enabled: true
+firewalld_services_allow:
+  - http
+  - https
+firewalld_ports_allow: []            # ví dụ: ["8443/tcp"]
+firewalld_rich_rules: []             # có thể thêm allowlist IP tại đây
+
+# ====== Cockpit ======
+cockpit_state: started
+cockpit_enabled: true
+cockpit_bind_localhost_only: true    # bind 127.0.0.1:9090 (khuyên dùng)

@@ -1,0 +1,41 @@
+---
+- name: Ensure firewalld installed
+  ansible.builtin.dnf:
+    name: firewalld
+    state: present
+
+- name: Enable and start firewalld
+  ansible.builtin.service:
+    name: firewalld
+    state: "{{ firewalld_state }}"
+    enabled: "{{ firewalld_enabled }}"
+
+- name: Set default zone to public
+  ansible.posix.firewalld:
+    state: enabled
+    immediate: yes
+    permanent: yes
+
+- name: Allow common services (HTTP/HTTPS)
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_services_allow }}"
+
+- name: Allow extra ports
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_ports_allow }}"
+
+- name: Apply rich rules (allowlist or custom)
+  ansible.posix.firewalld:
+    rich_rule: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewalld_rich_rules }}"

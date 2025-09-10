@@ -1,9 +1,0 @@
-dnf check-update
-dnf upgrade -y
-dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
-dnf install docker-ce docker-ce-cli containerd.io -y
-systemctl start docker
-systemctl enable docker
-systemctl status docker
-
-usermod -aG docker $(whoami)

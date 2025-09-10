@@ -1,42 +1,12 @@
----
-- hosts: managers
+- name: Hardened base with Docker, Caddy, Certbot, Cockpit on Rocky Linux 9
+  hosts: rocky
   become: true
   vars:
-    caddy_dir: /opt/caddy
-    stack_file: /opt/caddy/stack.yml
-    rendered_caddyfile: /opt/caddy/Caddyfile
-
-  tasks:
-    - name: Ensure directories exist
-      file:
-        path: "{{ caddy_dir }}"
-        state: directory
-        mode: "0755"
-
-    - name: Render Caddyfile from template
-      template:
-        src: files/caddy/Caddyfile.j2
-        dest: "{{ rendered_caddyfile }}"
-        mode: "0644"
-
-    - name: Copy stack.yml
-      copy:
-        src: files/caddy/stack.yml
-        dest: "{{ stack_file }}"
-        mode: "0644"
-
-    - name: Init docker swarm if needed
-      shell: |
-        docker swarm init --advertise-addr {{ ansible_host }} || true
-      args:
-        executable: /bin/bash
-
-    - name: Deploy stack
-      shell: docker stack deploy -c {{ stack_file }} caddy
-      args:
-        executable: /bin/bash
-
-    - name: Force reload Caddy service (no-fail)
-      shell: docker service update --force caddy_caddy || true
-      args:
-        executable: /bin/bash
+    ansible_python_interpreter: /usr/bin/python3
+  roles:
+    - role: common
+    - role: docker
+    - role: caddy
+    - role: certbot
+    - role: firewall
+    - role: cockpit

@@ -1,0 +1,31 @@
+---
+- name: Add Caddy repo
+  ansible.builtin.copy:
+    src: caddy.repo
+    dest: /etc/yum.repos.d/caddy.repo
+    mode: '0644'
+
+- name: Install Caddy
+  ansible.builtin.dnf:
+    name: caddy
+    state: present
+    update_cache: true
+
+- name: Enable and start Caddy
+  ansible.builtin.service:
+    name: caddy
+    state: "{{ caddy_service_state }}"
+    enabled: "{{ caddy_service_enabled }}"
+
+# SELinux: allow reverse proxy (e.g., to Cockpit on 127.0.0.1:9090)
+- name: Allow httpd to connect network (SELinux)
+  ansible.builtin.command: setsebool -P httpd_can_network_connect 1
+  args:
+    creates: /etc/selinux/httpd_can_network_connect_enabled
+  register: setsebool_result
+  changed_when: setsebool_result.rc == 0
+
+- name: Mark SELinux boolean as configured (idempotency marker)
+  ansible.builtin.file:
+    path: /etc/selinux/httpd_can_network_connect_enabled
+    state: touch

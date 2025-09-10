@@ -1,0 +1,28 @@
+---
+- name: Ensure SELinux package present and enforcing
+  ansible.posix.selinux:
+    policy: targeted
+    state: "{{ selinux_state }}"
+
+- name: Enable EPEL repo
+  ansible.builtin.dnf:
+    name: epel-release
+    state: present
+
+- name: Update all packages to latest
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    update_cache: true
+
+- name: Install baseline packages
+  ansible.builtin.dnf:
+    name:
+      - curl
+      - vim
+      - git
+      - unzip
+      - tar
+      - policycoreutils-python-utils
+      - firewalld
+    state: present

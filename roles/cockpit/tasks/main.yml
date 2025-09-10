@@ -1,0 +1,93 @@
+---
+# Bảo đảm EPEL (nếu bạn đã enable ở role common thì task này có thể bỏ)
+- name: Ensure EPEL repo
+  ansible.builtin.dnf:
+    name: epel-release
+    state: present
+
+# Cài Cockpit core + các module phổ biến
+- name: Install Cockpit core packages
+  ansible.builtin.dnf:
+    name:
+      - cockpit
+      - cockpit-storaged
+      - cockpit-networkmanager
+      # - cockpit-packages   # nếu muốn quản lý updates từ UI
+      # - cockpit-selinux    # nếu hiện có trên repo của bạn
+    state: present
+    update_cache: true
+
+# Kiểm tra gói cockpit-pcp có tồn tại không
+- name: Check if cockpit-pcp is available
+  ansible.builtin.command:
+    argv: [dnf, -qy, info, cockpit-pcp]
+  register: cockpit_pcp_info
+  changed_when: false
+  failed_when: false
+
+# Nếu có sẵn gói cockpit-pcp thì cài luôn (ít hệ thống 9.x có)
+- name: Install cockpit-pcp when available
+  ansible.builtin.dnf:
+    name: cockpit-pcp
+    state: present
+  when: cockpit_pcp_info.rc == 0
+
+# Nếu KHÔNG có cockpit-pcp -> cài PCP stack trực tiếp
+- name: Install PCP stack (pcp, pcp-zeroconf) when cockpit-pcp missing
+  ansible.builtin.dnf:
+    name:
+      - pcp
+      - pcp-zeroconf
+    state: present
+  when: cockpit_pcp_info.rc != 0
+
+# Enable PCP services (để Cockpit thấy metrics)
+- name: Enable and start pmcd
+  ansible.builtin.service:
+    name: pmcd
+    state: started
+    enabled: true
+  when: cockpit_pcp_info.rc != 0
+
+- name: Enable and start pmlogger
+  ansible.builtin.service:
+    name: pmlogger
+    state: started
+    enabled: true
+  when: cockpit_pcp_info.rc != 0
+
+# Bật cockpit.socket
+- name: Enable cockpit socket
+  ansible.builtin.systemd:
+    name: cockpit.socket
+    enabled: true
+    state: started
+
+# Bind Cockpit vào localhost (drop-in)
+- name: Create systemd drop-in dir for cockpit.socket
+  ansible.builtin.file:
+    path: /etc/systemd/system/cockpit.socket.d
+    state: directory
+    mode: '0755'
+
+- name: Bind Cockpit to 127.0.0.1:9090
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cockpit.socket.d/override.conf
+    mode: '0644'
+    content: |
+      [Socket]
+      ListenStream=127.0.0.1:9090
+  notify: Restart cockpit socket
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+# Không mở 9090 ra ngoài (Cockpit qua Caddy reverse proxy)
+- name: Ensure 9090/tcp is not allowed on firewall
+  ansible.posix.firewalld:
+    port: 9090/tcp
+    state: disabled
+    permanent: true
+    immediate: true
+  failed_when: false

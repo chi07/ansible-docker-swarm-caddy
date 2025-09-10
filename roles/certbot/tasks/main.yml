@@ -1,0 +1,13 @@
+---
+- name: Ensure EPEL (already in common, kept here for safety)
+  ansible.builtin.dnf:
+    name: epel-release
+    state: present
+
+- name: Install certbot (dnf)
+  ansible.builtin.dnf:
+    name:
+      - certbot
+      - python3-certbot
+    state: "{{ certbot_pkg_state }}"
+    update_cache: true
